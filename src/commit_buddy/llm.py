@@ -1,4 +1,4 @@
-"""Optional Gemini LLM integration for commit-buddy."""
+"""Optional LLM integration for commit-buddy."""
 
 import json
 import os
@@ -8,6 +8,8 @@ import urllib.request
 
 MAX_DIFF_CHARS = 8000
 DEFAULT_MODEL = "gemini-2.0-flash"
+DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
+DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 
 
 def load_dotenv(env_path: Path) -> None:
@@ -29,15 +31,18 @@ def suggest_with_llm(
     diff_text: str,
     cwd: Path | None = None,
     opener=urllib.request.urlopen,
+    provider: str = "gemini",
 ) -> list[str]:
-    """Call Gemini REST API for 3 conventional commit messages; raise RuntimeError on any failure."""
+    """Request three conventional commit messages from the selected provider."""
     base = cwd or Path.cwd()
     load_dotenv(base / ".env")
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if provider not in ("gemini", "openai"):
+        raise RuntimeError("Unsupported LLM provider.")
+    key_name = "GEMINI_API_KEY" if provider == "gemini" else "OPENAI_API_KEY"
+    api_key = os.environ.get(key_name, "").strip()
     if not api_key:
-        raise RuntimeError("GEMINI_API_KEY is not set.")
+        raise RuntimeError(f"{key_name} is not set.")
 
-    model = os.environ.get("GEMINI_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
     truncated = diff_text[:MAX_DIFF_CHARS]
     prompt = (
         "Suggest exactly 3 concise conventional commit messages (under 72 chars each, "
@@ -46,15 +51,25 @@ def suggest_with_llm(
         f"{truncated}"
     )
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    payload = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
+    if provider == "gemini":
+        model = os.environ.get("GEMINI_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        data = {"contents": [{"parts": [{"text": prompt}]}]}
+        auth = {"x-goog-api-key": api_key}
+    else:
+        model = os.environ.get("OPENAI_MODEL", DEFAULT_OPENAI_MODEL).strip() or DEFAULT_OPENAI_MODEL
+        base_url = os.environ.get("OPENAI_BASE_URL", DEFAULT_OPENAI_BASE_URL).strip().rstrip("/") or DEFAULT_OPENAI_BASE_URL
+        url = f"{base_url}/chat/completions"
+        data = {"model": model, "messages": [{"role": "user", "content": prompt}]}
+        auth = {"Authorization": f"Bearer {api_key}"}
+    payload = json.dumps(data).encode("utf-8")
     req = urllib.request.Request(
         url,
         data=payload,
         method="POST",
         headers={
             "Content-Type": "application/json",
-            "x-goog-api-key": api_key,
+            **auth,
         },
     )
 
@@ -65,12 +80,15 @@ def suggest_with_llm(
         raise RuntimeError(f"LLM request failed: {type(exc).__name__}") from exc
 
     try:
-        raw_text = body["candidates"][0]["content"]["parts"][0]["text"].strip()
+        if provider == "gemini":
+            raw_text = body["candidates"][0]["content"]["parts"][0]["text"].strip()
+        else:
+            raw_text = body["choices"][0]["message"]["content"].strip()
         if raw_text.startswith("```"):
             raw_text = raw_text.strip("`").lstrip("json").strip()
         suggestions = json.loads(raw_text)
         if not isinstance(suggestions, list) or len(suggestions) < 3:
             raise ValueError("Expected JSON list of 3 commit messages.")
         return [str(s).strip()[:72] for s in suggestions[:3]]
-    except (KeyError, IndexError, TypeError, ValueError) as exc:
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError) as exc:
         raise RuntimeError("Could not parse LLM commit suggestions.") from exc

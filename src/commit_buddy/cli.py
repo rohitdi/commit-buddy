@@ -17,7 +17,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--dry-run", action="store_true", help="Print suggestions without running git commit.")
     parser.add_argument("--yes", "-y", action="store_true", help="Auto-select the first suggestion and commit.")
-    parser.add_argument("--llm", action="store_true", help="Use Gemini API (GEMINI_API_KEY in .env) with heuristic fallback.")
+    parser.add_argument("--llm", action="store_true", help="Use the selected LLM provider with heuristic fallback.")
+    parser.add_argument("--llm-provider", choices=("gemini", "openai"), default="gemini", help="LLM provider used with --llm (default: gemini).")
     parser.add_argument("--diff-file", help="Read diff from a file instead of `git diff --cached`.")
     parser.add_argument("--cwd", help="Run git commands inside this directory.")
     return parser
@@ -27,7 +28,7 @@ def main(
     argv: list[str] | None = None,
     input_fn: Callable[[str], str] = input,
     print_fn: Callable[[str], None] = print,
-    llm_fn: Callable[[str, Path | None], list[str]] = suggest_with_llm,
+    llm_fn: Callable[..., list[str]] = suggest_with_llm,
 ) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -50,7 +51,10 @@ def main(
     suggestions: list[str] | None = None
     if args.llm:
         try:
-            suggestions = llm_fn(diff_text, cwd)
+            if args.llm_provider == "gemini":
+                suggestions = llm_fn(diff_text, cwd)
+            else:
+                suggestions = llm_fn(diff_text, cwd, provider=args.llm_provider)
         except RuntimeError as exc:
             print(f"Warning: {exc} Falling back to local heuristics.", file=sys.stderr)
 

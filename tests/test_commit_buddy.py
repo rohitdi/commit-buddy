@@ -123,3 +123,78 @@ def test_llm_mode_mocked_and_fallback(tmp_path: Path, monkeypatch, capsys):
     assert "Falling back to local heuristics" in err
     assert "dummy-key-never-logged" not in err
     assert len(printed) == 3
+
+
+def test_openai_compatible_request_and_response(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-secret")
+    monkeypatch.setenv("OPENAI_MODEL", "local-model")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://example.org/v1/")
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def opener(req, timeout):
+        assert req.full_url == "https://example.org/v1/chat/completions"
+        assert req.get_header("Authorization") == "Bearer test-secret"
+        assert timeout == 15
+        payload = json.loads(req.data)
+        assert payload["model"] == "local-model"
+        assert "+hello" in payload["messages"][0]["content"]
+        return Response(json.dumps({"choices": [{"message": {"content": '["fix: one", "feat: two", "docs: three"]'}}]}).encode())
+
+    assert suggest_with_llm("+hello", tmp_path, opener=opener, provider="openai") == [
+        "fix: one", "feat: two", "docs: three",
+    ]
+
+
+def test_cli_openai_selection_and_fallback(monkeypatch, capsys):
+    sample = Path(__file__).resolve().parent.parent / "examples" / "sample.diff"
+    calls = []
+
+    def fake_llm(diff, cwd, provider):
+        calls.append(provider)
+        raise RuntimeError("LLM request failed: URLError")
+
+    output = []
+    assert main(["--diff-file", str(sample), "--llm", "--llm-provider", "openai"], print_fn=output.append, llm_fn=fake_llm) == 0
+    assert calls == ["openai"]
+    assert len(output) == 3
+    assert "Falling back to local heuristics" in capsys.readouterr().err
+
+
+def test_openai_malformed_response_fails_safely(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "secret")
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    import pytest
+    with pytest.raises(RuntimeError, match="Could not parse"):
+        suggest_with_llm("diff", tmp_path, opener=lambda *a, **kw: Response(b'{"choices": []}'), provider="openai")
+    with pytest.raises(RuntimeError, match="Could not parse"):
+        suggest_with_llm("diff", tmp_path, opener=lambda *a, **kw: Response(b'{"choices":[{"message":{"content":null}}]}'), provider="openai")
+
+
+def test_openai_missing_key_and_network_failure(tmp_path, monkeypatch):
+    import urllib.error
+    import pytest
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="OPENAI_API_KEY is not set"):
+        suggest_with_llm("diff", tmp_path, provider="openai")
+
+    monkeypatch.setenv("OPENAI_API_KEY", "secret")
+    def fail(*args, **kwargs):
+        raise urllib.error.URLError("secret")
+
+    with pytest.raises(RuntimeError, match="LLM request failed: URLError") as exc:
+        suggest_with_llm("diff", tmp_path, opener=fail, provider="openai")
+    assert "secret" not in str(exc.value)

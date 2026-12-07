@@ -7,7 +7,7 @@ Reads your staged git diff and suggests 3 conventional commit messages so you ca
 - Inspects `git diff --cached` using zero-dependency heuristics (file paths, extensions, add/delete ratio, fix keywords, inferred scope).
 - Suggests 3 conventional commit options (`feat`, `fix`, `docs`, `test`, `ci`, `chore`, `refactor`), capped at 72 characters.
 - Interactive picker (`1`/`2`/`3`, `e` to edit, `q` to quit), plus `--dry-run` and `--yes` for scripts.
-- Optional `--llm` mode using `GEMINI_API_KEY` from `.env`, with automatic fallback to local heuristics on any error.
+- Optional `--llm` mode with Gemini or an OpenAI-compatible API, with automatic fallback to local heuristics on errors.
 - Clear error messages when not inside a git repo or when nothing is staged.
 
 ![commit-buddy demo](docs/demo.svg)
@@ -58,7 +58,13 @@ Non-interactive flags:
 commit-buddy --dry-run
 commit-buddy --yes
 commit-buddy --llm --dry-run
+commit-buddy --llm --llm-provider openai --dry-run
 ```
+
+Gemini remains the default provider. For OpenAI-compatible endpoints, set
+`OPENAI_API_KEY` and optionally `OPENAI_MODEL` (default `gpt-4o-mini`) and
+`OPENAI_BASE_URL` (default `https://api.openai.com/v1`) in your environment
+or `.env`. The base URL should include the API version path, such as `/v1`.
 
 ## Running tests
 
